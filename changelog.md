@@ -1,3 +1,11 @@
+## 1.9.0
+*December 24th 2026*
+
+- Add `--k8s-load-balancer-mode` argument in master script. Options are `layer2` (default) or `bgp`.
+- Add `--k8s-bgp-peer-address`, `--k8s-bgp-peer-asn`, `--k8s-bgp-local-asn` and `--k8s-bgp-password` arguments in master script.
+- When `--k8s-bgp-peer-address` is not specified and load-balancer mode is BGP, BGP will be enabled and the IP pool created but without peering configuration.
+- Fix bug in which MetalLB was not announcing load balancer IPs on master nodes due to label. Now bypassed when `--k8s-allow-master-node-schedule` is `true`. 
+
 ## 1.8.1
 *September 2nd 2026*
 
