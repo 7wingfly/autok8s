@@ -54,11 +54,11 @@ Here's a high-level overview of the steps `setup_master_node.sh` will perform:
 
     (Again this is optional. You can also specify an existing SMB and/or NFS server to use rather than make the master node a file server).
 
-- Installs a Load-Balancer (You can choose between `metallb` (default), `cilium`, or `none` if you want to install your own later). You will need to reserve a range of IPs for Kubernetes [services](https://kubernetes.io/docs/concepts/services-networking/service/#loadbalancer). 
+- Installs a Load-Balancer. You can choose between `metallb` (default), `cilium`, or `none` if you want to install your own later. You can also choose between `layer2` (default) and `bgp` modes. You will need to reserve a range of IPs for Kubernetes [services](https://kubernetes.io/docs/concepts/services-networking/service/#loadbalancer). 
 
 - Installs Metrics Server via Helm chart.
 
-- Installs and bootstraps Flux CD ***<new style="color: #ccff3fff">[NEW!]</new>*** (Optional, requires access to a git repo) 
+- Installs and bootstraps Flux CD (Optional, requires access to a git repo) 
 
 - Prints a message containing the command and parameters for joining a node to the cluster using the AutoK8s `setup_worker_node.sh` script.
 
