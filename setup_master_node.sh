@@ -6,7 +6,7 @@ echo -e '\e[35m     / \  _   _| |_ ___ \e[36m| | _( _ ) ___  \e[0m'
 echo -e '\e[35m    / ▲ \| | | | __/   \\\e[36m| |/ /   \/ __| \e[0m'
 echo -e '\e[35m   / ___ \ |_| | ||  ●  \e[36m|   <  ♥  \__ \ \e[0m'
 echo -e '\e[35m  /_/   \_\__,_|\__\___/\e[36m|_|\_\___/|___/ \e[0m'
-echo -e '\e[35m                Version:\e[36m 1.8.1\e[0m\n'
+echo -e '\e[35m                Version:\e[36m 1.9.0\e[0m\n'
 echo -e '\e[35m  Kubernetes Installation Script:\e[36m Control-Plane Edition\e[0m\n'
 
 # Check sudo & keep sudo running
@@ -53,6 +53,11 @@ export k8sPodNetworkCIDR="10.244.0.0/16"                    # Pod network CIDR. 
 export k8sServiceCIDR="10.96.0.0/12"                        # Service network CIDR. Cannot be used with 'k8sKubeadmConfig'.
 export k8sLoadBalancer="metallb"                            # Choose a load balancer. Options are 'metallb' (default), 'cilium' or 'none'. 'cilium' requires the Cilium CNI.
 export k8sLoadBalancerIPRange=""                            # Either a range such as "192.168.0.100-192.168.0.150" or a CIDR. Required unless 'k8sLoadBalancer' is 'none'.
+export k8sLoadBalancerMode="layer2"                         # How load balancer IPs are announced. Options are 'layer2' (default) or 'bgp'.
+export k8sBGPPeerAddress=""                                 # IP address of the router to peer with. If empty in 'bgp' mode, no peering is configured and you must add your own.
+export k8sBGPPeerASN=""                                     # AS number of the router. Required when 'k8sBGPPeerAddress' is set.
+export k8sBGPLocalASN="65010"                               # AS number used by the cluster's nodes.
+export k8sBGPPassword=""                                    # Optional BGP (TCP MD5) password. Must match the router.
 export k8sCNI="flannel"                                     # Choose a Kubernetes network plugin.
 export k8sCNIVersion="latest"                               # The version of the CNI to install.
 export k8sCNIOptions=""                                     # Additional options passed to the CNI installation. Currently only supported for Cilium (passed to 'cilium install').
@@ -126,6 +131,11 @@ while [[ $# -gt 0 ]]; do
         --k8s-service-cidr) k8sServiceCIDR="$2"; shift; shift;;
         --k8s-load-balancer) k8sLoadBalancer="${2,,}"; shift; shift;;
         --k8s-load-balancer-ip-range) k8sLoadBalancerIPRange="$2"; shift; shift;;
+        --k8s-load-balancer-mode) k8sLoadBalancerMode="${2,,}"; shift; shift;;
+        --k8s-bgp-peer-address) k8sBGPPeerAddress="$2"; shift; shift;;
+        --k8s-bgp-peer-asn) k8sBGPPeerASN="$2"; shift; shift;;
+        --k8s-bgp-local-asn) k8sBGPLocalASN="$2"; shift; shift;;
+        --k8s-bgp-password) k8sBGPPassword="$2"; shift; shift;;
         --k8s-cni) k8sCNI="$2"; shift; shift;;
         --k8s-cni-version) k8sCNIVersion="$2"; shift; shift;;
         --k8s-cni-options) k8sCNIOptions="$2"; shift; shift;;
@@ -489,6 +499,31 @@ if [[ "$k8sLoadBalancer" != "none" ]]; then
   elif [[ ! "$k8sLoadBalancerIPRange" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}-([0-9]{1,3}\.){3}[0-9]{1,3}$|^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]+$ ]]; then
     echo -e "\e[31mError:\e[0m \e[35m--k8s-load-balancer-ip-range\e[0m range must be a valid IP range or CIDR."
     PARAM_CHECK_PASS=false
+  fi
+fi
+
+if [[ ! $k8sLoadBalancerMode =~ ^(layer2|bgp)$ ]]; then
+  echo -e "\e[31mError:\e[0m \e[35m--k8s-load-balancer-mode\e[0m must be set to either \e[35mlayer2\e[0m or \e[35mbgp\e[0m."
+  PARAM_CHECK_PASS=false
+fi
+
+if [[ "$k8sLoadBalancerMode" == "bgp" && "$k8sLoadBalancer" != "none" ]]; then
+  if [[ -z "$k8sBGPPeerAddress" ]]; then
+    echo -e "\e[33mWarning:\e[0m \e[35m--k8s-bgp-peer-address\e[0m is not set. BGP will be enabled and the IP pool created, but no peering will be configured. Load balancer IPs will not be reachable until you add your own BGP peering resources."
+    PARAM_CHECK_WARN=true
+  else
+    if [[ ! "$k8sBGPPeerAddress" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+      echo -e "\e[31mError:\e[0m \e[35m--k8s-bgp-peer-address\e[0m must be a valid IP address."
+      PARAM_CHECK_PASS=false
+    fi
+    if [[ ! "$k8sBGPPeerASN" =~ ^[0-9]+$ ]]; then
+      echo -e "\e[31mError:\e[0m \e[35m--k8s-bgp-peer-asn\e[0m is required when \e[35m--k8s-bgp-peer-address\e[0m is set, and must be a number."
+      PARAM_CHECK_PASS=false
+    fi
+    if [[ ! "$k8sBGPLocalASN" =~ ^[0-9]+$ ]]; then
+      echo -e "\e[31mError:\e[0m \e[35m--k8s-bgp-local-asn\e[0m must be a number."
+      PARAM_CHECK_PASS=false
+    fi
   fi
 fi
 
@@ -1020,15 +1055,20 @@ elif [ $k8sCNI == "cilium" ]; then
 
   export CILIUM_LB_OPTIONS=""
   
-  if [ "$k8sLoadBalancer" == "cilium" ]; then
-    # Enable kube-proxy replacement (required for L2 announcements) and increase the k8s client rate limit as recommended for lease-based leader election.
+  if [[ "$k8sLoadBalancer" == "cilium" ]]; then
+    # Enable kube-proxy replacement (kube-proxy is skipped when Cilium is the load balancer) and increase the k8s client rate limit as recommended for lease-based leader election.
 
     CILIUM_LB_OPTIONS="--set kubeProxyReplacement=true \
       --set k8sServiceHost=${ipAddress} \
       --set k8sServicePort=6443 \
-      --set l2announcements.enabled=true \
       --set k8sClientRateLimit.qps=32 \
       --set k8sClientRateLimit.burst=64"
+
+    if [[ "$k8sLoadBalancerMode" == "bgp" ]]; then
+      CILIUM_LB_OPTIONS+=" --set bgpControlPlane.enabled=true"
+    elif [[ "$k8sLoadBalancerMode" == "layer2" ]]; then
+      CILIUM_LB_OPTIONS+=" --set l2announcements.enabled=true"
+    fi
   fi
 
   # Enable Cilium's Gateway API controller automatically when the Gateway API CRDs are installed and kube-proxy replacement is enabled.
@@ -1320,9 +1360,8 @@ if [[ "$k8sLoadBalancer" == "metallb" && "$k8sCNI" != "none" ]]; then
   helm repo update
   helm upgrade --install metallb metallb/metallb -n metallb-system --wait ${COMMON_TOLERATIONS} ${METALLB_SPEAKER_TOLERATIONS} ${METALLB_FRR_TOLERATIONS}
 
-  # https://metallb.universe.tf/configuration/_advanced_l2_configuration/
-  export METALLB_IPPOOL_L2AD="metallb-ippool-l2ad.yaml" 
-  cat <<EOF > $METALLB_IPPOOL_L2AD
+  export METALLB_CONFIG="metallb-config.yaml"
+  cat <<EOF > $METALLB_CONFIG
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
@@ -1331,6 +1370,38 @@ metadata:
 spec:
   addresses:
   - $k8sLoadBalancerIPRange
+EOF
+
+  if [[ "$k8sLoadBalancerMode" == "bgp" && -n "$k8sBGPPeerAddress" ]]; then
+    # https://metallb.universe.tf/configuration/_advanced_bgp_configuration/
+    
+    export METALLB_BGP_PASSWORD_REF=""
+    if [[ -n "$k8sBGPPassword" ]]; then
+      kubectl create secret generic bgp-auth -n metallb-system --type=kubernetes.io/basic-auth --from-literal=password="$k8sBGPPassword" --dry-run=client -o yaml | kubectl apply -f -
+      METALLB_BGP_PASSWORD_REF=$'\n'"  passwordSecret:"$'\n'"    name: bgp-auth"$'\n'"    namespace: metallb-system"
+    fi
+
+    cat <<EOF >> $METALLB_CONFIG
+---
+apiVersion: metallb.io/v1beta2
+kind: BGPPeer
+metadata:
+  name: router
+  namespace: metallb-system
+spec:
+  myASN: $k8sBGPLocalASN
+  peerASN: $k8sBGPPeerASN
+  peerAddress: $k8sBGPPeerAddress$METALLB_BGP_PASSWORD_REF
+---
+apiVersion: metallb.io/v1beta1
+kind: BGPAdvertisement
+metadata:
+  name: bgp-advert
+  namespace: metallb-system
+EOF
+  elif [[ "$k8sLoadBalancerMode" == "layer2" ]]; then
+    # https://metallb.universe.tf/configuration/_advanced_l2_configuration/
+    cat <<EOF >> $METALLB_CONFIG
 ---
 apiVersion: metallb.io/v1beta1
 kind: L2Advertisement
@@ -1338,18 +1409,19 @@ metadata:
   name: l2-advert
   namespace: metallb-system
 EOF
+  fi
 
   for i in $(seq 1 30); do
-    if kubectl apply -f $METALLB_IPPOOL_L2AD -n metallb-system; then
+    if kubectl apply -f $METALLB_CONFIG -n metallb-system; then
       break
     fi
     echo "MetalLB webhook not ready yet, retrying ($i/30)..."
     sleep 5
   done
-  rm $METALLB_IPPOOL_L2AD
+  rm $METALLB_CONFIG
+
 elif [[ "$k8sLoadBalancer" == "cilium" ]]; then
-  # Cilium https://docs.cilium.io/en/stable/network/l2-announcements/
-  #        https://docs.cilium.io/en/stable/network/lb-ipam/
+  # Cilium https://docs.cilium.io/en/stable/network/lb-ipam/
 
   echo -e "\033[32mConfigure Cilium Load Balancer\033[0m"
 
@@ -1359,8 +1431,8 @@ elif [[ "$k8sLoadBalancer" == "cilium" ]]; then
     export CILIUM_LB_POOL_BLOCK="  - cidr: ${k8sLoadBalancerIPRange}"
   fi
 
-  export CILIUM_LB_IPPOOL_L2AP="cilium-lb-ippool-l2ap.yaml"
-  cat <<EOF > $CILIUM_LB_IPPOOL_L2AP
+  export CILIUM_LB_CONFIG="cilium-lb-config.yaml"
+  cat <<EOF > $CILIUM_LB_CONFIG
 apiVersion: cilium.io/v2
 kind: CiliumLoadBalancerIPPool
 metadata:
@@ -1368,6 +1440,67 @@ metadata:
 spec:
   blocks:
 $CILIUM_LB_POOL_BLOCK
+EOF
+
+  if [[ "$k8sLoadBalancerMode" == "bgp" && -n "$k8sBGPPeerAddress" ]]; then
+    # https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane-v2/    
+    export CILIUM_BGP_PASSWORD_REF=""
+    if [[ -n "$k8sBGPPassword" ]]; then
+      kubectl create secret generic bgp-auth -n kube-system --from-literal=password="$k8sBGPPassword" --dry-run=client -o yaml | kubectl apply -f -
+      CILIUM_BGP_PASSWORD_REF=$'\n'"  authSecretRef: bgp-auth"
+    fi
+
+    cat <<EOF >> $CILIUM_LB_CONFIG
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: bgp-advertisements
+  labels:
+    advertise: bgp
+spec:
+  advertisements:
+  - advertisementType: Service
+    service:
+      addresses:
+      - LoadBalancerIP
+    # Matches all services. Cilium advertises nothing if no selector is set.
+    selector:
+      matchExpressions:
+      - { key: somekey, operator: NotIn, values: ["never-used-value"] }
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: router
+spec:$CILIUM_BGP_PASSWORD_REF
+  gracefulRestart:
+    enabled: true
+  families:
+  - afi: ipv4
+    safi: unicast
+    advertisements:
+      matchLabels:
+        advertise: bgp
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: bgp-cluster-config
+spec:
+  bgpInstances:
+  - name: instance-$k8sBGPLocalASN
+    localASN: $k8sBGPLocalASN
+    peers:
+    - name: router
+      peerASN: $k8sBGPPeerASN
+      peerAddress: $k8sBGPPeerAddress
+      peerConfigRef:
+        name: router
+EOF
+  elif [[ "$k8sLoadBalancerMode" == "layer2" ]]; then
+    # https://docs.cilium.io/en/stable/network/l2-announcements/
+    cat <<EOF >> $CILIUM_LB_CONFIG
 ---
 apiVersion: cilium.io/v2alpha1
 kind: CiliumL2AnnouncementPolicy
@@ -1376,15 +1509,16 @@ metadata:
 spec:
   loadBalancerIPs: true
 EOF
+  fi
 
   for i in $(seq 1 30); do
-    if kubectl apply -f $CILIUM_LB_IPPOOL_L2AP; then
+    if kubectl apply -f $CILIUM_LB_CONFIG; then
       break
     fi
     echo "Cilium CRDs not ready yet, retrying ($i/30)..."
     sleep 5
   done
-  rm $CILIUM_LB_IPPOOL_L2AP
+  rm $CILIUM_LB_CONFIG
 else
   echo -e "\033[33mSkipping load balancer step. You will need to install a load balancer in order to access your services from your local network.\033[0m"
 fi
