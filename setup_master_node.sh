@@ -1353,12 +1353,18 @@ if [[ "$k8sLoadBalancer" == "metallb" && "$k8sCNI" != "none" ]]; then
     "
   fi
 
+  export METALLB_OPTIONS=""
+  if [[ "$k8sAllowMasterNodeSchedule" == true ]]; then
+    # Configure MetalLB to ignore `node.kubernetes.io/exclude-from-external-load-balancers` label on the master node which would prevent it from announcing load-balancer IPs.
+    METALLB_OPTIONS="--set speaker.ignoreExcludeLB=true"
+  fi
+
   echo -e "\033[32mInstall and Configure MetalLB\033[0m"
 
   kubectl create namespace metallb-system || true
   helm repo add metallb https://metallb.github.io/metallb
   helm repo update
-  helm upgrade --install metallb metallb/metallb -n metallb-system --wait ${COMMON_TOLERATIONS} ${METALLB_SPEAKER_TOLERATIONS} ${METALLB_FRR_TOLERATIONS}
+  helm upgrade --install metallb metallb/metallb -n metallb-system --wait ${COMMON_TOLERATIONS} ${METALLB_SPEAKER_TOLERATIONS} ${METALLB_FRR_TOLERATIONS} ${METALLB_OPTIONS}
 
   export METALLB_CONFIG="metallb-config.yaml"
   cat <<EOF > $METALLB_CONFIG
