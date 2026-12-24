@@ -20,6 +20,11 @@ Parameter values which are wrapped in quotes must include the quotes when applie
 |`--k8s-service-cidr`|The CIDR for services.|`10.96.0.0/12`|`10.96.0.0/12`|No|
 |`--k8s-load-balancer`|The load balancer to install. `cilium` requires `--k8s-cni cilium`.|`metallb`|`cilium` or `none`|No|
 |`--k8s-load-balancer-ip-range`|The IP range or CIDR for Kubernetes load balancer.|-|`192.168.0.10-192.168.0.15`<br>or<br>`192.168.0.1/24`|When `--k8s-load-balancer` is not `none`|
+|`--k8s-load-balancer-mode`|How load balancer IPs are announced to the network.|`layer2`|`bgp`|No|
+|`--k8s-bgp-peer-address`|IP address of the router to peer with. If omitted in `bgp` mode, no peering is configured.|-|`192.168.0.1`|No|
+|`--k8s-bgp-peer-asn`|AS number of the router.|-|`65000`|When `--k8s-bgp-peer-address` is set|
+|`--k8s-bgp-local-asn`|AS number used by the cluster's nodes.|`65010`|`64512`|No|
+|`--k8s-bgp-password`|BGP (TCP MD5) password. Must match the router.|-|`"secret"`|No|
 |`--k8s-cni`|The Kubernetes network plugin to install.|`flannel`|`cilium` or `none`|No|
 |`--k8s-cni-version`|The version of the CNI to install.|`latest`|`1.20.0`|No|
 |`--k8s-cni-options`|Additional options passed to the CNI installation. Currently only supported with `cilium`.|-|`"--set gatewayAPI.enabled=true"`|No|
@@ -218,8 +223,28 @@ Example Usage - Load Balancer
 > [!IMPORTANT]
 >
 > - Options are `metallb` (default), `cilium` or `none`. With `none`, `--k8s-load-balancer-ip-range` is not required and services of type `LoadBalancer` will remain `pending` until you install a load balancer.
-> - `cilium` uses [Cilium L2 Announcements](https://docs.cilium.io/en/stable/network/l2-announcements/) and requires `--k8s-cni cilium`. This enables Cilium's kube-proxy replacement, and the kube-proxy installation is skipped automatically. If you provide your own kubeadm config file via `--k8s-kubeadm-config`, add `skipPhases: [addon/kube-proxy]` to its `InitConfiguration`.
-> - Both load balancers announce in L2 (ARP) mode using the same `--k8s-load-balancer-ip-range` value, so switching between them requires no other changes.
+> - `cilium` uses [Cilium L2 Announcements](https://docs.cilium.io/en/stable/network/l2-announcements/) (or the [BGP Control Plane](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane-v2/) in `bgp` mode) and requires `--k8s-cni cilium`. This enables Cilium's kube-proxy replacement, and the kube-proxy installation is skipped automatically. If you provide your own kubeadm config file via `--k8s-kubeadm-config`, add `skipPhases: [addon/kube-proxy]` to its `InitConfiguration`.
+> - By default both load balancers announce in L2 (ARP) mode using the same `--k8s-load-balancer-ip-range` value, so switching between them requires no other changes. See the BGP example below for the alternative.
+> - With `metallb`, the master node only announces load balancer IPs when `--k8s-allow-master-node-schedule` is `true` (default). This applies to both `layer2` and `bgp` modes.
+
+<br>
+
+Example Usage - BGP Load Balancer
+
+```bash
+./setup_master_node.sh \
+    --k8s-cni cilium \
+    --k8s-load-balancer cilium \
+    --k8s-load-balancer-mode bgp \
+    --k8s-load-balancer-ip-range 192.168.10.0/24 \
+    --k8s-bgp-peer-address 192.168.0.1 \
+    --k8s-bgp-peer-asn 65000
+```
+> [!IMPORTANT]
+>
+> - In `bgp` mode every node peers with your router and advertises each `LoadBalancer` IP as a route, so the IP range does not need to be part of the nodes' subnet. Works with `--k8s-load-balancer` set to either `cilium` or `metallb`.
+> - Your router must have BGP enabled and accept the nodes as peers using your local AS number (`--k8s-bgp-local-asn`, default `65010`). Routers that support dynamic neighbours (such as FRR's `bgp listen range`) can accept every node in a subnet meaning new nodes need no router changes. Otherwise each node's IP must be specifically added on the router.
+> - The script peers with a single router and advertises only `LoadBalancer` IPs. For anything more advanced, omit `--k8s-bgp-peer-address` to enable BGP and create the IP pool, but without peering configuration, so you can add your own later.
 
 <br>
 
@@ -235,7 +260,7 @@ Example Usage - Additional Cilium Options
 > [!IMPORTANT]
 >
 > - `--k8s-cni-options` can only be used when `--k8s-cni` is set to `cilium`. The options are passed directly into the `cilium install` command. Available options [here](https://docs.cilium.io/en/stable/helm-reference/).
-> - You do not need to include `kubeProxyReplacement`, `k8sServiceHost`, `k8sServicePort`, `l2announcements` or `k8sClientRateLimit` as these are already set in the script when `--k8s-load-balancer` is set to `cilium`. Options provided here take precedence, so only include these if you intend to override them.
+> - You do not need to include `kubeProxyReplacement`, `k8sServiceHost`, `k8sServicePort`, `l2announcements`, `bgpControlPlane` or `k8sClientRateLimit` as these are already set in the script when `--k8s-load-balancer` is set to `cilium`. Options provided here take precedence, so only include these if you intend to override them.
 > - You do not need to include `gatewayAPI.enabled=true`. Cilium's Gateway API controller is enabled automatically when the Gateway API CRDs are installed and kube-proxy replacement is enabled. Include `gatewayAPI.enabled=false` if you do not want it.
 
 <br>
